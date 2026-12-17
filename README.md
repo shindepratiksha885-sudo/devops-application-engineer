@@ -10,3 +10,4 @@ Client -> UFW Firewall (SSH, HTTP, HTTPS) -> Nginx (:80) -> Gunicorn/Flask (127.
 1. Clone the repository and enter the directory.
 2. Run `sudo ./scripts/setup.sh` on a fresh Ubuntu machine.
 3. Verify with `curl -i http://127.0.0.1/health` and run `./scripts/healthcheck.sh`.
+Environment: Ubuntu Linux

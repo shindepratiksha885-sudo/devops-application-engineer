@@ -1,47 +1,50 @@
 #!/usr/bin/env bash
-set -u
+set -euo pipefail
 
-LOG_FILE="${HEALTHCHECK_LOG:-/var/log/webapp/healthcheck.log}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8000/health}"
-DISK_WARN="${DISK_WARN:-80}"
-MEM_WARN="${MEM_WARN:-85}"
-CPU_WARN="${CPU_WARN:-85}"
+APP_URL="${APP_URL:-http://127.0.0.1/health}"
+LOG_FILE="${LOG_FILE:-/var/log/webapp/healthcheck.log}"
+DISK_THRESHOLD="${DISK_THRESHOLD:-80}"
+MEM_THRESHOLD="${MEM_THRESHOLD:-80}"
+CPU_THRESHOLD="${CPU_THRESHOLD:-80}"
 
-mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
-
-ts() {
-  date -u +"%Y-%m-%dT%H:%M:%SZ"
-}
-
-emit() {
-  local level="$1"
-  local msg="$2"
-  echo "[$(ts)] [$level] $msg" | tee -a "$LOG_FILE"
-}
-
-disk_pct=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
-mem_pct=$(free | awk '/Mem:/ {printf "%.0f", ($3/$2)*100}')
-
-read -r _ u1 n1 s1 i1 w1 irq1 sirq1 _ < /proc/stat
-idle1=$((i1 + w1))
-total1=$((u1 + n1 + s1 + i1 + w1 + irq1 + sirq1))
-sleep 1
-read -r _ u2 n2 s2 i2 w2 irq2 sirq2 _ < /proc/stat
-idle2=$((i2 + w2))
-total2=$((u2 + n2 + s2 + i2 + w2 + irq2 + sirq2))
-dt=$((total2 - total1))
-di=$((idle2 - idle1))
-if [ "$dt" -gt 0 ]; then
-  cpu_pct=$(( (100 * (dt - di)) / dt ))
-else
-  cpu_pct=0
+if ! touch "$LOG_FILE" 2>/dev/null; then
+  LOG_FILE="./healthcheck.log"
 fi
 
-http_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "$HEALTH_URL" || echo "000")
+log() {
+  local level="$1"
+  local msg="$2"
+  printf "[%s] [%s] %s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$msg" | tee -a "$LOG_FILE"
+}
 
-emit "INFO" "disk=${disk_pct}% mem=${mem_pct}% cpu=${cpu_pct}% url=${HEALTH_URL} http=${http_code}"
+EXIT_CODE=0
 
-[ "$disk_pct" -ge "$DISK_WARN" ] && emit "WARNING" "Disk usage ${disk_pct}% >= ${DISK_WARN}%"
-[ "$mem_pct" -ge "$MEM_WARN" ]  && emit "WARNING" "Memory usage ${mem_pct}% >= ${MEM_WARN}%"
-[ "$cpu_pct" -ge "$CPU_WARN" ]  && emit "WARNING" "CPU usage ${cpu_pct}% >= ${CPU_WARN}%"
-[ "$http_code" != "200" ]       && emit "WARNING" "Health check failed (HTTP ${http_code}) for ${HEALTH_URL}"
+DISK_USAGE=$(df -P / | awk 'NR==2 {gsub("%",""); print $5}')
+MEM_USAGE=$(free | awk '/Mem:/ {printf "%.0f", ($3/$2)*100}')
+CPU_USAGE=$(awk '{u=$2+$4; t=$2+$4+$5; if (NR==1){u1=u; t1=t} else {printf "%.0f", (u-u1)*100/(t-t1)}}' <(grep '^cpu ' /proc/stat; sleep 1; grep '^cpu ' /proc/stat))
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "$APP_URL" || true)
+[ -z "$HTTP_CODE" ] && HTTP_CODE="000"
+
+log "INFO" "Metrics -> Disk: ${DISK_USAGE}% | Memory: ${MEM_USAGE}% | CPU: ${CPU_USAGE}% | /health HTTP: ${HTTP_CODE}"
+
+if [ "$DISK_USAGE" -ge "$DISK_THRESHOLD" ]; then
+  log "WARNING" "Disk usage high: ${DISK_USAGE}% (threshold: ${DISK_THRESHOLD}%)"
+  EXIT_CODE=1
+fi
+
+if [ "$MEM_USAGE" -ge "$MEM_THRESHOLD" ]; then
+  log "WARNING" "Memory usage high: ${MEM_USAGE}% (threshold: ${MEM_THRESHOLD}%)"
+  EXIT_CODE=1
+fi
+
+if [ "$CPU_USAGE" -ge "$CPU_THRESHOLD" ]; then
+  log "WARNING" "CPU usage high: ${CPU_USAGE}% (threshold: ${CPU_THRESHOLD}%)"
+  EXIT_CODE=1
+fi
+
+if [ "$HTTP_CODE" != "200" ]; then
+  log "WARNING" "Health check failed on ${APP_URL} (HTTP ${HTTP_CODE})"
+  EXIT_CODE=1
+fi
+
+exit "$EXIT_CODE"
